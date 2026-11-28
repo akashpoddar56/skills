@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python3.13
 """
 Naukri.com Professional Summary Auto-Updater
 Toggles a trailing period in your professional summary to keep your profile
@@ -133,21 +133,19 @@ def run():
 
     if not email or not password:
         log.error("Set NAUKRI_EMAIL and NAUKRI_PASSWORD environment variables before running.")
+        log.error("In Claude Code remote environments, add these in your environment settings at code.claude.com.")
         sys.exit(1)
 
     state = load_state()
-    period_was_present = state["period_present"]
     run_count = state["run_count"] + 1
 
-    # Determine what to do: toggle the period
-    should_add_period = not period_was_present
-
-    action = "Adding" if should_add_period else "Removing"
     log.info(f"--- Run #{run_count} at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ---")
-    log.info(f"{action} trailing period in professional summary.")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            executable_path="/opt/pw-browsers/chromium" if os.path.exists("/opt/pw-browsers/chromium") else None,
+        )
         context = browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -162,15 +160,24 @@ def run():
 
             current_text, textarea = get_current_summary(page)
 
-            # Strip any existing trailing period first, then add if needed
-            base_text = current_text.rstrip(".")
+            # Determine toggle direction from ACTUAL profile text (not stored state).
+            # This works correctly even in ephemeral cloud environments where state.json
+            # would otherwise reset on every new container.
+            period_currently_present = current_text.rstrip() != current_text.rstrip().rstrip(".")
+            should_add_period = not period_currently_present
+
+            action = "Adding" if should_add_period else "Removing"
+            log.info(f"Profile summary ends with period: {period_currently_present}. {action} period.")
+
+            # Strip any trailing period, then add back if needed
+            base_text = current_text.rstrip().rstrip(".")
             new_text = base_text + "." if should_add_period else base_text
 
-            if new_text == current_text:
+            if new_text == current_text.rstrip():
                 log.info("Summary already in the desired state — no change needed.")
             else:
                 update_summary(page, textarea, new_text)
-                log.info(f"Summary updated. Period present: {should_add_period}")
+                log.info(f"Summary updated. Period present now: {should_add_period}")
 
             state["period_present"] = should_add_period
             state["run_count"] = run_count
