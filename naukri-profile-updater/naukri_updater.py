@@ -128,26 +128,44 @@ def update_summary(page, textarea, new_text: str):
 
 
 def run():
+    # Try .env file in the script directory first, then fall back to env vars
+    env_file = Path(__file__).parent / ".env"
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                os.environ.setdefault(k.strip(), v.strip())
+
     email = os.environ.get("NAUKRI_EMAIL")
     password = os.environ.get("NAUKRI_PASSWORD")
 
     if not email or not password:
-        log.error("Set NAUKRI_EMAIL and NAUKRI_PASSWORD environment variables before running.")
+        log.error("Set NAUKRI_EMAIL and NAUKRI_PASSWORD in .env or as environment variables.")
         sys.exit(1)
 
     state = load_state()
-    period_was_present = state["period_present"]
     run_count = state["run_count"] + 1
 
-    # Determine what to do: toggle the period
-    should_add_period = not period_was_present
-
-    action = "Adding" if should_add_period else "Removing"
     log.info(f"--- Run #{run_count} at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ---")
-    log.info(f"{action} trailing period in professional summary.")
+
+    # Probe for the pre-installed Playwright browser in cloud environments
+    _candidates = [
+        "/opt/pw-browsers/chromium-1243/chrome-linux64/chrome",
+        "/opt/pw-browsers/chromium/chrome-linux64/chrome",
+        "/opt/pw-browsers/chromium",
+    ]
+    chromium_path = next((p for p in _candidates if Path(p).exists()), None)
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        launch_kwargs = dict(
+            headless=True,
+            args=["--no-sandbox", "--disable-setuid-sandbox"],
+        )
+        if chromium_path:
+            launch_kwargs["executable_path"] = chromium_path
+
+        browser = p.chromium.launch(**launch_kwargs)
         context = browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -162,12 +180,19 @@ def run():
 
             current_text, textarea = get_current_summary(page)
 
-            # Strip any existing trailing period first, then add if needed
-            base_text = current_text.rstrip(".")
-            new_text = base_text + "." if should_add_period else base_text
+            # Infer current state from the live text — works without persistent state.json
+            period_present_now = current_text.rstrip() != current_text.rstrip().rstrip(".")
+            should_add_period = not period_present_now
 
-            if new_text == current_text:
+            action = "Adding" if should_add_period else "Removing"
+            log.info(f"Period currently {'present' if period_present_now else 'absent'}. {action} it.")
+
+            base_text = current_text.rstrip().rstrip(".")
+            new_text = (base_text + ".") if should_add_period else base_text
+
+            if new_text.strip() == current_text.strip():
                 log.info("Summary already in the desired state — no change needed.")
+                should_add_period = not period_present_now  # still toggle for state record
             else:
                 update_summary(page, textarea, new_text)
                 log.info(f"Summary updated. Period present: {should_add_period}")
